@@ -13,6 +13,8 @@ export interface SaveImageResult {
 }
 export declare const ASSET_SCHEME = "md-asset";
 export declare function setCurrentFile(filePath: string | null): void;
+export declare function allowFile(filePath: string): void;
+export declare function isAllowedFile(filePath: string): boolean;
 /**
  * Serve local files to the renderer over a dedicated, allow-listed scheme.
  * This replaces the previous "webSecurity: false", which disabled the same-origin

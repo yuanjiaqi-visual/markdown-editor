@@ -5,6 +5,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ASSET_SCHEME = void 0;
 exports.setCurrentFile = setCurrentFile;
+exports.allowFile = allowFile;
+exports.isAllowedFile = isAllowedFile;
 exports.registerAssetProtocol = registerAssetProtocol;
 exports.registerFileHandlers = registerFileHandlers;
 const electron_1 = require("electron");
@@ -16,13 +18,23 @@ exports.ASSET_SCHEME = 'md-asset';
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 const IMAGE_DATA_URL_RE = /^data:image\/(png|jpe?g|gif|webp);base64,([A-Za-z0-9+/=\s]+)$/;
-/** The document the user actually opened or saved. IPC writes are restricted to it. */
+/** The document shown in the active tab; used for dialog defaults and image storage. */
 let currentFile = null;
+/** Every document this window has opened or saved. IPC writes are restricted to it. */
+const allowedFiles = new Set();
 const allowedAssetDirs = new Set();
 function setCurrentFile(filePath) {
     currentFile = filePath;
-    if (filePath)
+    if (filePath) {
+        allowFile(filePath);
         allowAssetDir(path_1.default.dirname(filePath));
+    }
+}
+function allowFile(filePath) {
+    allowedFiles.add(path_1.default.resolve(filePath));
+}
+function isAllowedFile(filePath) {
+    return allowedFiles.has(path_1.default.resolve(filePath));
 }
 function allowAssetDir(dir) {
     allowedAssetDirs.add(path_1.default.resolve(dir));
@@ -84,41 +96,46 @@ function registerFileHandlers() {
     electron_1.ipcMain.handle('file:open', async (event) => {
         const win = electron_1.BrowserWindow.fromWebContents(event.sender);
         if (!win)
-            return null;
+            return [];
         const result = await electron_1.dialog.showOpenDialog(win, {
             title: '打开 Markdown 文件',
             filters: [
                 { name: 'Markdown 文件', extensions: ['md', 'markdown', 'mdown'] },
                 { name: '所有文件', extensions: ['*'] },
             ],
-            properties: ['openFile'],
+            properties: ['openFile', 'multiSelections'],
         });
         if (result.canceled || result.filePaths.length === 0)
-            return null;
-        const filePath = result.filePaths[0];
-        try {
-            if (!fs_1.default.statSync(filePath).isFile())
-                return null;
-            const content = fs_1.default.readFileSync(filePath, 'utf-8');
-            setCurrentFile(filePath);
-            return { path: filePath, content };
+            return [];
+        const opened = [];
+        for (const filePath of result.filePaths) {
+            try {
+                if (!fs_1.default.statSync(filePath).isFile())
+                    continue;
+                const content = fs_1.default.readFileSync(filePath, 'utf-8');
+                // Each selected file gets its own tab, so every one of them must be
+                // writable later. The renderer switches the active tab via setActiveFile.
+                allowFile(filePath);
+                opened.push({ path: filePath, content });
+            }
+            catch (err) {
+                showError('无法打开文件', err);
+            }
         }
-        catch (err) {
-            showError('无法打开文件', err);
-            return null;
-        }
+        return opened;
     });
     electron_1.ipcMain.handle('file:save', async (event, filePath, content) => {
         if (!electron_1.BrowserWindow.fromWebContents(event.sender))
             return null;
         if (typeof filePath !== 'string' || typeof content !== 'string')
             return null;
-        // Only the document the user actually opened or saved may be overwritten.
-        if (!currentFile || path_1.default.resolve(filePath) !== path_1.default.resolve(currentFile))
+        // Only a document the user actually opened or saved may be overwritten.
+        // Several tabs may be open at once, so check the allowed set, not currentFile.
+        if (!isAllowedFile(filePath))
             return null;
         try {
-            writeFileAtomic(currentFile, content);
-            return { path: currentFile };
+            writeFileAtomic(path_1.default.resolve(filePath), content);
+            return { path: filePath };
         }
         catch (err) {
             showError('保存失败', err);
@@ -304,11 +321,6 @@ function registerFileHandlers() {
             await electron_1.shell.openExternal(target.toString());
         }
         catch { /* ignore */ }
-    });
-    electron_1.ipcMain.on('app:forget-current-file', (event) => {
-        if (!electron_1.BrowserWindow.fromWebContents(event.sender))
-            return;
-        currentFile = null;
     });
 }
 //# sourceMappingURL=file.js.map
